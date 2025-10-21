@@ -110,30 +110,9 @@ const App = () => {
 
 
   return (
-    <div className="min-h-screen bg-gray-900 text-gray-100 p-4 font-sans antialiased">
-      <script src="https://cdn.tailwindcss.com"></script>
-      <style>{`
-        @import url('https://fonts.googleapis.com/css2?family=Inter:wght@100..900&display=swap');
-        body { font-family: 'Inter', sans-serif; }
-        .code-display {
-          white-space: pre-wrap;
-          word-break: break-word;
-          overflow-x: auto;
-          font-family: monospace;
-          background-color: #1e293b;
-          border-radius: 0.5rem;
-          padding: 1rem;
-        }
-        .file-list {
-          height: 100%;
-          max-height: 25rem;
-          overflow-y: auto;
-        }
-        textarea {
-          min-height: 10rem;
-        }
-      `}</style>
-      <div className="mx-auto">
+    <div className="min-h-screen bg-gray-900 text-gray-100 p-4 font-sans antialiased w-full p-4">
+      
+      <div className="w-full p-4 lg:p-8">
         <h1 className="text-3xl font-bold mb-6 text-indigo-400 flex items-center">
           <Layers className="w-8 h-8 mr-3"/>
           Git Log Visualizer
