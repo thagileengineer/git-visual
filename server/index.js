@@ -1,7 +1,9 @@
 // --- Node.js Backend (Requires: npm install express cors) ---
-import express from 'express'
-import cors from 'cors';
-import { exec } from 'child_process';
+const express = require('express');
+const cors = require('cors');
+const { exec } = require('child_process');
+const path = require('path');
+const fs = require('fs');
 
 const app = express();
 const PORT = 3000;
@@ -9,22 +11,36 @@ const PORT = 3000;
 // Allow the React frontend (running on a different port/origin) to access this server
 app.use(cors());
 
-// Define the Git command to run
+// Define the core Git command format
 const GIT_COMMAND = "git log --pretty=format:'%H|%P|%an|%ad|%s' --name-only";
 
 /**
  * Endpoint to fetch the git log data.
- * NOTE: The server MUST be run from the root directory of your Git repository.
+ * The 'repoPath' query parameter is used to specify the directory.
  */
 app.get('/api/commits', (req, res) => {
-    console.log(`Executing command: ${GIT_COMMAND}`);
+    // Get the path from the query parameter. If none, use the server's current directory.
+    const repoPath = req.query.repoPath || process.cwd();
 
-    // Execute the Git command
-    exec(GIT_COMMAND, { maxBuffer: 1024 * 5000 }, (error, stdout, stderr) => {
+    // Determine the working directory for the git command
+    const cwd = path.resolve(repoPath);
+
+    // SECURITY / VALIDATION: Check if the directory exists and is a git repository
+    if (!fs.existsSync(cwd)) {
+        return res.status(400).send(`Error: Directory does not exist at path: ${cwd}`);
+    }
+    if (!fs.existsSync(path.join(cwd, '.git'))) {
+        return res.status(400).send(`Error: Not a Git repository. '.git' directory not found in: ${cwd}`);
+    }
+
+    console.log(`Executing git log in directory: ${cwd}`);
+
+    // Execute the Git command within the specified directory (cwd option)
+    exec(GIT_COMMAND, { cwd: cwd, maxBuffer: 1024 * 5000 }, (error, stdout, stderr) => {
         if (error) {
             console.error(`exec error: ${error.message}`);
             return res.status(500).json({ 
-                error: 'Failed to run git command. Ensure the server is run from a git repository root.', 
+                error: 'Failed to run git command in the specified directory.', 
                 details: error.message,
                 stderr: stderr
             });
@@ -41,5 +57,5 @@ app.get('/api/commits', (req, res) => {
 
 app.listen(PORT, () => {
     console.log(`Git Explorer Backend running at http://localhost:${PORT}`);
-    console.log("!!! IMPORTANT: Make sure to run this server from the root of your Git repository !!!");
+    console.log("Ready to accept repository paths via the frontend.");
 });
