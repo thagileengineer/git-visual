@@ -55,6 +55,41 @@ app.get('/api/commits', (req, res) => {
     });
 });
 
+/**
+ * NEW: Endpoint to fetch the diff (code changes) for a specific file in a commit.
+ * Requires: commitHash and filePath as query parameters.
+ */
+app.get('/api/diff', (req, res) => {
+    const { commitHash, filePath } = req.query;
+    const cwd = req.query.repoPath || process.cwd();
+
+    if (!commitHash || !filePath) {
+        return res.status(400).send('Missing required parameters: commitHash and filePath.');
+    }
+    
+    // Command: git show <commitHash> -- <filePath>
+    const GIT_DIFF_COMMAND = `git show ${commitHash} -- ${filePath}`;
+    
+    console.log(`Executing diff command in directory: ${cwd}`);
+    console.log(`Command: ${GIT_DIFF_COMMAND}`);
+
+    // Execute the Git command within the specified directory (cwd option)
+    exec(GIT_DIFF_COMMAND, { cwd: cwd, maxBuffer: 1024 * 5000 }, (error, stdout, stderr) => {
+        if (error) {
+            console.error(`exec error: ${error.message}`);
+            return res.status(500).json({ 
+                error: 'Failed to run git show command.', 
+                details: error.message,
+                stderr: stderr
+            });
+        }
+        
+        // Send the raw diff output back to the client
+        res.status(200).send(stdout);
+    });
+});
+
+
 app.listen(PORT, () => {
     console.log(`Git Explorer Backend running at http://localhost:${PORT}`);
     console.log("Ready to accept repository paths via the frontend.");

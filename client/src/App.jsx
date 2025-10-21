@@ -1,5 +1,17 @@
 import React, { useState, useMemo, useCallback, useEffect } from 'react';
-import { Layers, GitCommit, FileText, Code, Maximize2, Minimize2, FolderOpen, RefreshCw, XCircle } from 'lucide-react';
+import { Layers, GitCommit, FileText, Code, Maximize2, Minimize2, FolderOpen, RefreshCw, XCircle, ChevronLeft } from 'lucide-react';
+
+// --- TYPE DEFINITIONS (for clarity) ---
+/**
+ * @typedef {Object} Commit
+ * @property {string} id - Short commit hash (8 chars).
+ * @property {string} fullId - Full commit hash.
+ * @property {string} message - Commit message subject.
+ * @property {string} author - Commit author name.
+ * @property {string} timestamp - Formatted commit date/time.
+ * @property {string[]} parents - Short hash of parent commits.
+ * @property {string[]} filesChanged - List of file paths changed in the commit.
+ */
 
 // --- UTILITY FUNCTIONS ---
 
@@ -8,7 +20,7 @@ import { Layers, GitCommit, FileText, Code, Maximize2, Minimize2, FolderOpen, Re
  * Command expected: git log --pretty=format:'%H|%P|%an|%ad|%s' --name-only
  *
  * @param {string} rawLog The raw text output from the git log command.
- * @returns {Array<Object>} An array of parsed commit objects.
+ * @returns {Commit[]} An array of parsed commit objects.
  */
 const parseGitLog = (rawLog) => {
   const commits = [];
@@ -17,6 +29,7 @@ const parseGitLog = (rawLog) => {
   // Regex to match the custom format: HASH|PARENTS|AUTHOR|DATE|MESSAGE
   const commitHeaderRegex = /([a-f0-9]{40})\|([a-f0-9\s]*)\|([^|]+)\|([^|]+)\|(.*)/;
 
+  /** @type {Commit | null} */
   let currentCommit = null;
 
   for (const line of lines) {
@@ -45,7 +58,7 @@ const parseGitLog = (rawLog) => {
         message: message.trim(),
         author: author.trim(),
         timestamp: new Date(timestamp.trim()).toLocaleString(),
-        parents: parentsString.trim().split(/\s+/).filter(p => p).map(p => p.substring(0, 8)),
+        parents: parentsString.trim().split(/\s+/).filter(p => p),
         filesChanged: [],
         branch: 'N/A' // Branch info is not available in this simple log format
       };
@@ -61,7 +74,7 @@ const parseGitLog = (rawLog) => {
   }
 
   // Reverse the list so the most recent commit is at the top of the UI
-  return commits;
+  return commits.reverse();
 };
 
 // --- COMPONENTS ---
@@ -70,11 +83,15 @@ const FileIcon = ({ name }) => {
   const ext = name.split('.').pop().toLowerCase();
   switch (ext) {
     case 'md':
+    case 'txt':
       return <FileText className="w-4 h-4 text-gray-400" />;
     case 'jsx':
     case 'js':
     case 'ts':
     case 'tsx':
+    case 'json':
+    case 'html':
+    case 'css':
       return <Code className="w-4 h-4 text-sky-400" />;
     default:
       return <FileText className="w-4 h-4 text-gray-500" />;
@@ -86,11 +103,16 @@ const FileIcon = ({ name }) => {
  */
 const App = () => {
   const [rawLog, setRawLog] = useState('');
+  /** @type {[string | null, Function]} */
   const [selectedCommitId, setSelectedCommitId] = useState(null);
+  /** @type {[string | null, Function]} */
+  const [selectedFile, setSelectedFile] = useState(null); // NEW: State for selected file path
+  const [rawDiff, setRawDiff] = useState(''); // NEW: State for raw diff content
+  const [diffLoading, setDiffLoading] = useState(false); // NEW: State for diff loading
   const [isInputExpanded, setIsInputExpanded] = useState(true);
   const [isLoading, setIsLoading] = useState(false);
   const [fetchError, setFetchError] = useState(null);
-  const [repoPath, setRepoPath] = useState(''); // NEW: State for custom path
+  const [repoPath, setRepoPath] = useState('');
 
   const commits = useMemo(() => parseGitLog(rawLog), [rawLog]);
 
@@ -105,28 +127,77 @@ const App = () => {
     commits.find(c => c.id === selectedCommitId)
   , [selectedCommitId, commits]);
 
+  // Handler for commit selection
   const handleCommitSelect = useCallback((commitId) => {
     setSelectedCommitId(commitId);
+    setSelectedFile(null); // IMPORTANT: Reset selected file when commit changes
+    setRawDiff(''); // Clear previous diff
+  }, []);
+
+  // Handler for file selection
+  const handleFileSelect = useCallback((filePath) => {
+    setSelectedFile(filePath);
+    setRawDiff('');
   }, []);
 
   const GIT_COMMAND = "git log --pretty=format:'%H|%P|%an|%ad|%s' --name-only";
-  const BACKEND_URL = "http://localhost:3000/api/commits";
+  const BACKEND_URL = "http://localhost:3000"; // Base URL
 
-  const fetchCommits = async () => {
-    setIsLoading(true);
-    setFetchError(null);
-    setRawLog(''); // Clear previous data
+  // NEW: Function to fetch the diff from the backend
+  const fetchDiff = useCallback(async (commitHash, filePath) => {
+    if (!commitHash || !filePath) return;
 
-    // NEW: Build the URL with the repoPath query parameter
-    let url = BACKEND_URL;
+    setDiffLoading(true);
+    setRawDiff('');
+
+    let url = `${BACKEND_URL}/api/diff?commitHash=${commitHash}&filePath=${encodeURIComponent(filePath)}`;
     if (repoPath) {
-        url += `?repoPath=${encodeURIComponent(repoPath)}`;
+        url += `&repoPath=${encodeURIComponent(repoPath)}`;
     }
+
+    // --- ADDED LOGGING FOR DEBUGGING CONNECTION ISSUES ---
+    console.log(`Attempting to fetch diff from: ${url}`);
 
     try {
       const response = await fetch(url);
       if (!response.ok) {
-        // Attempt to read error message from the backend response if possible
+        const errorText = await response.text();
+        throw new Error(`HTTP error! Status: ${response.status}. Details: ${errorText.substring(0, 100)}...`);
+      }
+      const data = await response.text();
+      setRawDiff(data);
+    } catch (error) {
+      console.error('Diff fetch error:', error);
+      setRawDiff(`[ERROR FETCHING DIFF]: ${error.message}`);
+    } finally {
+      setDiffLoading(false);
+    }
+  }, [repoPath]);
+
+  // Effect to trigger diff fetching when commit or file changes
+  useEffect(() => {
+    if (selectedCommit && selectedFile) {
+      fetchDiff(selectedCommit.fullId, selectedFile);
+    }
+  }, [selectedCommit, selectedFile, fetchDiff]);
+
+
+  const fetchCommits = async () => {
+    setIsLoading(true);
+    setFetchError(null);
+    setRawLog('');
+
+    let url = `${BACKEND_URL}/api/commits`;
+    if (repoPath) {
+        url += `?repoPath=${encodeURIComponent(repoPath)}`;
+    }
+
+    // --- ADDED LOGGING FOR DEBUGGING CONNECTION ISSUES ---
+    console.log(`Attempting to fetch commits from: ${url}`);
+
+    try {
+      const response = await fetch(url);
+      if (!response.ok) {
         const errorText = await response.text();
         throw new Error(`HTTP error! Status: ${response.status}. Details: ${errorText.substring(0, 100)}...`);
       }
@@ -143,6 +214,7 @@ const App = () => {
   // Attempt to fetch data on initial load
   useEffect(() => {
       fetchCommits();
+  // eslint-disable-next-line react-hooks/exhaustive-deps
   }, []);
 
 
@@ -161,13 +233,17 @@ const App = () => {
           background-color: #1e293b;
           border-radius: 0.5rem;
           padding: 1rem;
+          line-height: 1.4;
+          font-size: 0.875rem; /* text-sm */
         }
-        /* Increased max-height for file list on large screens when fully expanded */
+        .diff-added { background-color: #064e3b; } /* emerald-900/50 */
+        .diff-removed { background-color: #7f1d1d; } /* red-900/50 */
+        .diff-line { display: block; padding: 1px 4px; border-radius: 2px; }
+
         .file-list {
           max-height: calc(100vh - 14rem); /* Adjust based on screen size */
           overflow-y: auto;
         }
-        /* Apply height constraints on larger screens for a better side-by-side view */
         @media (min-width: 1024px) {
             .file-list-lg {
                 height: calc(100vh - 12rem);
@@ -177,7 +253,6 @@ const App = () => {
           min-height: 10rem;
         }
       `}</style>
-      {/* Changed to w-full for full-screen width */}
       <div className="w-full p-4 lg:p-8">
         <h1 className="text-3xl font-bold mb-6 text-indigo-400 flex items-center">
           <Layers className="w-8 h-8 mr-3"/>
@@ -206,7 +281,6 @@ const App = () => {
             </button>
           </div>
 
-          {/* NEW: Repository Path Input */}
           <div className="mb-4 pt-4 border-t border-gray-700">
             <label htmlFor="repo-path" className="block text-sm font-medium text-gray-400 mb-1">
                 Custom Repository Path
@@ -228,7 +302,7 @@ const App = () => {
                       <p className="font-bold">Connection Error</p>
                       <p className="text-sm">{fetchError}</p>
                       <p className="text-xs mt-1">
-                        To fix: Ensure the Node.js server is updated (see instructions below) and running.
+                        To fix: Ensure the Node.js server is updated and running.
                       </p>
                   </div>
               </div>
@@ -319,57 +393,103 @@ const App = () => {
               </div>
             </div>
 
-            {/* Right Columns: Commit Details */}
-            <div className="lg:col-span-3 space-y-6">
-              {/* Commit Header & Metadata */}
-              <div className="bg-gray-800 p-4 rounded-xl shadow-lg border border-gray-700">
-                <div className="flex items-center justify-between mb-2">
-                  <h2 className="text-2xl font-bold text-white truncate">
-                    {selectedCommit?.message}
-                  </h2>
-                  <span className="font-mono text-indigo-400 bg-gray-700 px-3 py-1 rounded-full text-sm">
-                    {selectedCommit?.id}
-                  </span>
-                </div>
-                <p className="text-sm text-gray-400">
-                  Author: <span className="font-semibold text-gray-300">{selectedCommit?.author}</span>
-                </p>
-                <p className="text-sm text-gray-400">
-                  Date: <span className="text-gray-300">{selectedCommit?.timestamp}</span>
-                </p>
-                {selectedCommit?.parents.length > 0 && (
-                  <p className="text-sm text-gray-400 mt-1">
-                    Parents: <span className="font-mono text-gray-300">{selectedCommit.parents.join(', ')}</span>
+            {/* Right Columns: Details (Commit Info, Files Changed, Diff Viewer) */}
+            <div className="lg:col-span-3 flex flex-col space-y-6">
+                {/* 1. Commit Header & Metadata */}
+                <div className="bg-gray-800 p-4 rounded-xl shadow-lg border border-gray-700">
+                  <div className="flex items-center justify-between mb-2">
+                    <h2 className="text-2xl font-bold text-white truncate">
+                      {selectedCommit?.message}
+                    </h2>
+                    <span className="font-mono text-indigo-400 bg-gray-700 px-3 py-1 rounded-full text-sm">
+                      {selectedCommit?.id}
+                    </span>
+                  </div>
+                  <p className="text-sm text-gray-400">
+                    Author: <span className="font-semibold text-gray-300">{selectedCommit?.author}</span>
                   </p>
-                )}
-              </div>
-
-              {/* Files Changed List */}
-              <div className="bg-gray-800 p-4 rounded-xl shadow-xl border border-gray-700">
-                <h3 className="text-lg font-semibold mb-3 text-indigo-300 flex items-center">
-                  <FolderOpen className="w-5 h-5 mr-2" />
-                  Files Changed ({selectedCommit?.filesChanged.length || 0})
-                </h3>
-                <div className="file-list pt-2">
-                  {selectedCommit?.filesChanged.length > 0 ? (
-                    <div className="space-y-1">
-                      {selectedCommit.filesChanged.map((file, index) => (
-                        <div
-                          key={index}
-                          className="flex items-center space-x-3 p-2 rounded-md hover:bg-gray-700 transition-colors text-sm text-gray-300 font-mono"
-                        >
-                          <FileIcon name={file} />
-                          <span>{file}</span>
-                        </div>
-                      ))}
-                    </div>
-                  ) : (
-                    <p className="text-gray-500 text-center py-10">
-                      No files changed in this commit, or data is missing.
+                  <p className="text-sm text-gray-400">
+                    Date: <span className="text-gray-300">{selectedCommit?.timestamp}</span>
+                  </p>
+                  {selectedCommit?.parents.length > 0 && (
+                    <p className="text-sm text-gray-400 mt-1">
+                      Parents: <span className="font-mono text-gray-300">{selectedCommit.parents.join(', ')}</span>
                     </p>
                   )}
                 </div>
-              </div>
+
+                {/* 2. Files Changed List & Diff Viewer Container */}
+                <div className="flex-1 min-h-[300px] grid grid-cols-1 md:grid-cols-3 gap-4">
+                    {/* Files Changed List (Column 1) */}
+                    <div className="md:col-span-1 bg-gray-800 p-4 rounded-xl shadow-lg border border-gray-700 overflow-y-auto">
+                        <h3 className="text-lg font-semibold mb-3 text-indigo-300 flex items-center">
+                            <FolderOpen className="w-5 h-5 mr-2" />
+                            Files Changed ({selectedCommit?.filesChanged.length || 0})
+                        </h3>
+                        <div className="file-list-compact pt-2">
+                        {selectedCommit?.filesChanged.length > 0 ? (
+                            <div className="space-y-1">
+                            {selectedCommit.filesChanged.map((file, index) => (
+                                <div
+                                key={index}
+                                className={`flex items-center space-x-3 p-2 rounded-md transition-colors text-sm font-mono cursor-pointer ${
+                                    selectedFile === file ? 'bg-indigo-700 ring-1 ring-indigo-400' : 'hover:bg-gray-700 text-gray-300'
+                                }`}
+                                onClick={() => handleFileSelect(file)}
+                                >
+                                <FileIcon name={file} />
+                                <span>{file}</span>
+                                </div>
+                            ))}
+                            </div>
+                        ) : (
+                            <p className="text-gray-500 text-center py-10">
+                            No files changed in this commit.
+                            </p>
+                        )}
+                        </div>
+                    </div>
+
+                    {/* Diff Viewer (Columns 2 and 3) */}
+                    <div className="md:col-span-2 bg-gray-800 p-4 rounded-xl shadow-lg border border-gray-700 flex flex-col">
+                        <h3 className="text-lg font-semibold mb-3 text-indigo-300 flex items-center">
+                            <ChevronLeft className="w-5 h-5 mr-2" />
+                            Diff Viewer: {selectedFile || "Select a File"}
+                        </h3>
+                        <div className="flex-1 overflow-hidden">
+                            {diffLoading ? (
+                                <div className="text-center p-12">
+                                    <RefreshCw className="w-8 h-8 mx-auto text-indigo-400 animate-spin" />
+                                    <p className="text-gray-500 mt-2">Loading diff...</p>
+                                </div>
+                            ) : selectedFile ? (
+                                <pre className="code-display h-full overflow-y-auto">
+                                    {rawDiff.split('\n').map((line, index) => {
+                                        let className = 'diff-line';
+                                        if (line.startsWith('+')) {
+                                            className += ' diff-added text-green-200';
+                                        } else if (line.startsWith('-')) {
+                                            className += ' diff-removed text-red-200';
+                                        } else if (line.startsWith('@@')) {
+                                            className += ' text-indigo-300 font-bold';
+                                        } else {
+                                            className += ' text-gray-300';
+                                        }
+                                        return (
+                                            <span key={index} className={className}>
+                                                {line}
+                                            </span>
+                                        );
+                                    })}
+                                </pre>
+                            ) : (
+                                <p className="text-gray-500 text-center py-10">
+                                    Select a file from the "Files Changed" list to view the code differences.
+                                </p>
+                            )}
+                        </div>
+                    </div>
+                </div>
             </div>
           </div>
         )}
